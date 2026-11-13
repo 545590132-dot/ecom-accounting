@@ -5,8 +5,8 @@ import { Calculator, Lock, Eye, EyeOff, AlertCircle } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 
-// SHA-256 hash of "baijing2026" — precomputed to avoid exposing plaintext
-const PASSWORD_HASH = '4fce823d476baa44f62e83be32139ce612c6831c2ad0476412eb236aec82dc64';
+// SHA-256 hash of "Lark2026" — precomputed to avoid exposing plaintext
+const PASSWORD_HASH = 'ffc340c90d18d9b8123b9a57fbe54e2bd2bcff5a5055b6f6f12d7b542fe8eb27';
 
 async function sha256(message: string): Promise<string> {
   const msgBuffer = new TextEncoder().encode(message);
