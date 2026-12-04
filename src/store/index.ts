@@ -178,10 +178,13 @@ interface AppState {
   isLoading: boolean;
   isSaving: boolean;
   dbConnected: boolean;
+  corruptedFileIds: string[]; // 行数据缺失的文件ID列表
 
   // 数据加载
   loadAllData: () => Promise<void>;
   retryConnection: () => Promise<void>;
+  dismissCorruptedFiles: () => void;
+  removeCorruptedFiles: () => Promise<void>;
 
   // SKU 映射
   addSkuMapping: (mapping: Omit<SkuMapping, 'id'>) => void;
@@ -250,6 +253,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   isLoading: false,
   isSaving: false,
   dbConnected: false,
+  corruptedFileIds: [],
 
   // ====== 数据加载 ======
   loadAllData: async () => {
@@ -457,6 +461,18 @@ export const useAppStore = create<AppState>()((set, get) => ({
         calculatorSettings,
         dbConnected: finalAnySuccess,
       });
+
+      // 数据完整性检查：检测行数据缺失的订单文件（后台执行，不阻塞加载）
+      if (finalAnySuccess) {
+        dbOps.checkOrderFilesIntegrity(['shopee', 'lazada', 'tiktok']).then((corrupted) => {
+          const allCorruptedIds = [...corrupted.shopee, ...corrupted.lazada, ...corrupted.tiktok];
+          if (allCorruptedIds.length > 0) {
+            console.warn(`[完整性检查] 发现 ${allCorruptedIds.length} 个文件行数据缺失:`, allCorruptedIds);
+            set({ corruptedFileIds: allCorruptedIds });
+          }
+        }).catch((e) => console.warn('[完整性检查] 异步检查失败:', e));
+      }
+
       // 加载成功后保存一份配置快照到 localStorage（仅配置，不含 rawOrders）
       if (finalAnySuccess) {
         try { persistSnapshot(); } catch { /* ignore */ }
@@ -472,6 +488,25 @@ export const useAppStore = create<AppState>()((set, get) => ({
 
   retryConnection: async () => {
     await get().loadAllData();
+  },
+
+  dismissCorruptedFiles: () => {
+    set({ corruptedFileIds: [] });
+  },
+
+  removeCorruptedFiles: async () => {
+    const ids = get().corruptedFileIds;
+    if (ids.length === 0) return;
+    // 从本地状态中移除这些文件
+    set((s) => {
+      const newRawOrders = { ...s.rawOrders };
+      for (const p of ['shopee', 'lazada', 'tiktok'] as Platform[]) {
+        newRawOrders[p] = (newRawOrders[p] || []).filter((f) => !ids.includes(f.id));
+      }
+      return { rawOrders: newRawOrders, corruptedFileIds: [] };
+    });
+    // 从数据库中删除这些空文件
+    await dbOps.deleteEmptyOrderFiles(ids);
   },
 
   // ====== SKU 映射（全部同步返回，Supabase 写入后台队列执行） ======

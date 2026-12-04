@@ -308,6 +308,47 @@ export async function upsertShopNamesBatch(shops: ShopName[]): Promise<boolean> 
   }, false, 'upsertShopNamesBatch');
 }
 
+/** 检查各平台订单文件的数据完整性（检测行数据缺失的文件） */
+export async function checkOrderFilesIntegrity(platforms: Platform[]): Promise<Record<Platform, string[]>> {
+  const result: Record<Platform, string[]> = { shopee: [], lazada: [], tiktok: [] };
+  try {
+    for (const p of platforms) {
+      // 查询该平台所有文件 ID
+      const { data: files } = await supabase
+        .from('raw_order_files')
+        .select('id, file_name, year_month')
+        .eq('platform', p);
+      if (!files || files.length === 0) continue;
+
+      // 查询每个文件的行数
+      for (const f of files) {
+        const fid = f.id as string;
+        const { count } = await supabase
+          .from('order_rows')
+          .select('*', { count: 'exact', head: true })
+          .eq('file_id', fid);
+        if (count === 0) {
+          result[p].push(fid);
+          console.warn(`[完整性检查] ${p} 文件 "${f.file_name}" (${f.year_month}) 行数据为空`);
+        }
+      }
+    }
+  } catch (e) {
+    console.error('[完整性检查] 失败:', e);
+  }
+  return result;
+}
+
+/** 删除行数据为空的文件（清理损坏数据） */
+export async function deleteEmptyOrderFiles(fileIds: string[]): Promise<boolean> {
+  if (fileIds.length === 0) return true;
+  return safeOp(async () => {
+    const { error } = await supabase.from('raw_order_files').delete().in('id', fileIds);
+    if (error) { console.error('deleteEmptyOrderFiles error:', error); return false; }
+    return true;
+  }, false, 'deleteEmptyOrderFiles');
+}
+
 // ====== 计算配置 ======
 
 function mapRowToConfig(row: Record<string, unknown>): SavedCalcConfig {
@@ -488,6 +529,11 @@ export async function insertOrderFile(
     });
     if (fileError) { console.error('insertOrderFile error:', fileError); return null; }
 
+    if (rows.length === 0) {
+      console.warn(`insertOrderFile: ${fileMeta.file_name} 无行数据，跳过行上传`);
+      return fileMeta.id;
+    }
+
     const batchSize = 100;
     // 上传前去重：移除完全相同的行
     const seenRows = new Set<string>();
@@ -506,12 +552,43 @@ export async function insertOrderFile(
       row_data: row,
     }));
 
+    // 分批上传，失败批次记录后重试一次
+    const failedBatches: Array<{ start: number; batch: typeof allRows }> = [];
     for (let i = 0; i < allRows.length; i += batchSize) {
       const batch = allRows.slice(i, i + batchSize);
       const { error: rowError } = await supabase.from('order_rows').insert(batch);
-      if (rowError) { console.error('insertOrderRows batch error:', rowError); }
+      if (rowError) {
+        console.error(`insertOrderRows batch [${i}-${i + batch.length}] error:`, rowError);
+        failedBatches.push({ start: i, batch });
+      }
     }
 
+    // 重试失败批次
+    if (failedBatches.length > 0) {
+      console.warn(`insertOrderFile: ${failedBatches.length} 个批次失败，1秒后重试...`);
+      await new Promise(r => setTimeout(r, 1000));
+      const stillFailed: number[] = [];
+      for (const { start, batch } of failedBatches) {
+        const { error: retryError } = await supabase.from('order_rows').insert(batch);
+        if (retryError) {
+          console.error(`insertOrderRows retry batch [${start}-${start + batch.length}] error:`, retryError);
+          stillFailed.push(start);
+        }
+      }
+      if (stillFailed.length > 0) {
+        // 超过 10% 批次失败 → 回滚文件元数据，返回失败
+        const failRatio = stillFailed.length / Math.ceil(allRows.length / batchSize);
+        if (failRatio > 0.1) {
+          console.error(`insertOrderFile: ${stillFailed.length}/${Math.ceil(allRows.length / batchSize)} 批次上传失败 (${(failRatio * 100).toFixed(0)}%)，回滚文件元数据`);
+          await supabase.from('raw_order_files').delete().eq('id', fileMeta.id);
+          await supabase.from('order_rows').delete().eq('file_id', fileMeta.id);
+          return null;
+        }
+        console.warn(`insertOrderFile: ${stillFailed.length} 个批次最终失败，但大部分数据已上传成功`);
+      }
+    }
+
+    console.log(`insertOrderFile: ${fileMeta.file_name} 上传完成，${uniqueRows.length} 行数据`);
     return fileMeta.id;
   }, null, 'insertOrderFile');
 }
