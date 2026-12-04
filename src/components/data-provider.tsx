@@ -8,6 +8,9 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
   const isLoading = useAppStore((s) => s.isLoading);
   const dbConnected = useAppStore((s) => s.dbConnected);
   const retryConnection = useAppStore((s) => s.retryConnection);
+  const corruptedFileIds = useAppStore((s) => s.corruptedFileIds);
+  const dismissCorruptedFiles = useAppStore((s) => s.dismissCorruptedFiles);
+  const removeCorruptedFiles = useAppStore((s) => s.removeCorruptedFiles);
   const [loaded, setLoaded] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -84,6 +87,32 @@ export function DataProvider({ children }: { children: React.ReactNode }) {
           >
             重试连接
           </button>
+        </div>
+      )}
+      {corruptedFileIds.length > 0 && (
+        <div className="bg-red-50 border-b border-red-200 px-4 py-3 flex items-center justify-between">
+          <div className="flex-1">
+            <span className="text-red-700 text-sm font-medium">
+              数据异常：发现 {corruptedFileIds.length} 个订单文件的行数据丢失
+            </span>
+            <span className="text-red-600 text-xs ml-2">
+              这些文件上传时可能中断，导致统计数据不完整。请删除后重新导入。
+            </span>
+          </div>
+          <div className="flex items-center gap-2 ml-3 shrink-0">
+            <button
+              className="text-xs px-3 py-1.5 bg-red-600 text-white rounded hover:bg-red-500 transition-colors"
+              onClick={() => removeCorruptedFiles()}
+            >
+              删除异常文件
+            </button>
+            <button
+              className="text-xs px-3 py-1.5 text-red-600 border border-red-300 rounded hover:bg-red-100 transition-colors"
+              onClick={() => dismissCorruptedFiles()}
+            >
+              忽略
+            </button>
+          </div>
         </div>
       )}
       {children}
