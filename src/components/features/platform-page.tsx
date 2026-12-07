@@ -79,8 +79,13 @@ function PlatformDataImport({ platform }: { platform: Platform }) {
     setImporting(true);
     try {
       const { headers, rows } = await parseExcelFile(pendingFile);
-      if (rows.length === 0) return;
-      importOrders(platform, {
+      if (rows.length === 0) {
+        alert('Excel 文件中没有数据行');
+        setImporting(false);
+        setPendingFile(null);
+        return;
+      }
+      const success = await importOrders(platform, {
         fileName: pendingFile.name,
         headers,
         rows,
@@ -88,8 +93,12 @@ function PlatformDataImport({ platform }: { platform: Platform }) {
         shopName: selectedShopName,
         configId: selectedConfigId,
       });
+      if (!success) {
+        alert(`导入失败：${pendingFile.name}\n数据未能保存到云端数据库，请检查网络连接后重试。\n如果问题持续，请联系管理员。`);
+      }
     } catch (err) {
       console.error('导入失败:', err);
+      alert(`导入出错：${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setImporting(false);
       setPendingFile(null);

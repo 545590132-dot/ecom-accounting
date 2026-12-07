@@ -218,7 +218,7 @@ interface AppState {
   deleteConfig: (platform: Platform, configId: string) => void;
 
   // 导入数据
-  importOrders: (platform: Platform, data: { headers: string[]; rows: Record<string, string | number>[]; shopName: string; yearMonth: string; configId: string; fileName?: string }) => void;
+  importOrders: (platform: Platform, data: { headers: string[]; rows: Record<string, string | number>[]; shopName: string; yearMonth: string; configId: string; fileName?: string }) => Promise<boolean>;
   deleteOrderFile: (platform: Platform, fileId: string) => void;
   clearOrders: (platform: Platform) => void;
   mergeHeaders: (platform: Platform, headers: string[]) => void;
@@ -837,7 +837,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
   },
 
   // ====== 导入数据 ======
-  importOrders: (platform, data) => {
+  importOrders: async (platform, data) => {
     const id = generateId();
     const importTime = Date.now();
     const orderFile: RawOrderData = {
@@ -851,23 +851,44 @@ export const useAppStore = create<AppState>()((set, get) => ({
       yearMonth: data.yearMonth,
       configId: data.configId,
     };
+    // 先更新内存状态（UI 立即显示）
     set((s) => ({
       rawOrders: { ...s.rawOrders, [platform]: [orderFile, ...s.rawOrders[platform]] },
     }));
     get().mergeHeaders(platform, data.headers);
-    syncToRemote('importOrders', async () => { const r = await dbOps.insertOrderFile(
-      {
-        id,
-        platform,
-        config_id: data.configId || null,
-        shop_name: data.shopName,
-        year_month: data.yearMonth,
-        import_time: importTime,
-        headers: data.headers,
-        file_name: data.fileName || '',
-      },
-      data.rows
-    ); return r !== null; });
+
+    // 直接等待 Supabase 写入完成（不再 fire-and-forget）
+    try {
+      const result = await dbOps.insertOrderFile(
+        {
+          id,
+          platform,
+          config_id: data.configId || null,
+          shop_name: data.shopName,
+          year_month: data.yearMonth,
+          import_time: importTime,
+          headers: data.headers,
+          file_name: data.fileName || '',
+        },
+        data.rows
+      );
+      if (result === null) {
+        // 写入失败，从内存中移除
+        console.error(`[importOrders] ${data.fileName} 写入 Supabase 失败，从内存移除`);
+        set((s) => ({
+          rawOrders: { ...s.rawOrders, [platform]: s.rawOrders[platform].filter((f) => f.id !== id) },
+        }));
+        return false;
+      }
+      console.log(`[importOrders] ${data.fileName} 写入 Supabase 成功 (${data.rows.length} 行)`);
+      return true;
+    } catch (e) {
+      console.error(`[importOrders] ${data.fileName} 写入异常:`, e);
+      set((s) => ({
+        rawOrders: { ...s.rawOrders, [platform]: s.rawOrders[platform].filter((f) => f.id !== id) },
+      }));
+      return false;
+    }
   },
 
   deleteOrderFile: (platform, fileId) => {
