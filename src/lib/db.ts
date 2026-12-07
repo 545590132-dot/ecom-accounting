@@ -552,19 +552,10 @@ export async function insertOrderFile(
       console.warn(`[insertOrderFile] 上传去重：移除 ${rows.length - uniqueRows.length} 条重复行`);
     }
     
-    // 生成唯一数字 ID 避免冲突（使用文件 ID 哈希 + 索引）
-    const generateRowId = (fileId: string, index: number): number => {
-      // 简单哈希：将文件 ID 的字符编码求和，乘以 10000 加上索引
-      let hash = 0;
-      for (let i = 0; i < fileId.length; i++) {
-        hash = ((hash << 5) - hash) + fileId.charCodeAt(i);
-        hash = hash & hash; // 转换为 32 位整数
-      }
-      return Math.abs(hash) * 10000 + index;
-    };
-    
+    // 生成唯一数字 ID 避免冲突（时间戳 + 随机数 + 索引）
+    const baseId = Date.now() * 1000 + Math.floor(Math.random() * 1000);
     const allRows = uniqueRows.map((row, index) => ({
-      id: generateRowId(fileMeta.id, index),
+      id: baseId + index,
       file_id: fileMeta.id,
       row_index: index,
       row_data: row,
@@ -576,7 +567,7 @@ export async function insertOrderFile(
     const failedBatches: Array<{ start: number; batch: typeof allRows; error: unknown }> = [];
     for (let i = 0; i < allRows.length; i += batchSize) {
       const batch = allRows.slice(i, i + batchSize);
-      const { error: rowError } = await supabase.from('order_rows').insert(batch);
+      const { error: rowError } = await supabase.from('order_rows').upsert(batch, { onConflict: 'id' });
       if (rowError) {
         console.error(`[insertOrderFile] 批次 [${i}-${i + batch.length}] 失败:`, rowError);
         failedBatches.push({ start: i, batch, error: rowError });
@@ -589,7 +580,7 @@ export async function insertOrderFile(
       await new Promise(r => setTimeout(r, 1000));
       const stillFailed: number[] = [];
       for (const { start, batch } of failedBatches) {
-        const { error: retryError } = await supabase.from('order_rows').insert(batch);
+        const { error: retryError } = await supabase.from('order_rows').upsert(batch, { onConflict: 'id' });
         if (retryError) {
           console.error(`[insertOrderFile] 重试批次 [${start}-${start + batch.length}] 仍失败:`, retryError);
           stillFailed.push(start);
