@@ -517,6 +517,7 @@ export async function insertOrderFile(
   rows: Record<string, string | number>[]
 ): Promise<string | null> {
   return safeOp(async () => {
+    console.log(`[insertOrderFile] 开始上传: ${fileMeta.file_name}, ${rows.length} 行`);
     const { error: fileError } = await supabase.from('raw_order_files').insert({
       id: fileMeta.id,
       platform: fileMeta.platform,
@@ -527,10 +528,14 @@ export async function insertOrderFile(
       year_month: fileMeta.year_month || null,
       config_id: fileMeta.config_id || null,
     });
-    if (fileError) { console.error('insertOrderFile error:', fileError); return null; }
+    if (fileError) {
+      console.error('[insertOrderFile] 文件元数据插入失败:', fileError);
+      return null;
+    }
+    console.log(`[insertOrderFile] 文件元数据插入成功: ${fileMeta.id}`);
 
     if (rows.length === 0) {
-      console.warn(`insertOrderFile: ${fileMeta.file_name} 无行数据，跳过行上传`);
+      console.warn(`[insertOrderFile] ${fileMeta.file_name} 无行数据，跳过行上传`);
       return fileMeta.id;
     }
 
@@ -544,7 +549,7 @@ export async function insertOrderFile(
       return true;
     });
     if (uniqueRows.length < rows.length) {
-      console.warn(`上传去重：移除 ${rows.length - uniqueRows.length} 条重复行`);
+      console.warn(`[insertOrderFile] 上传去重：移除 ${rows.length - uniqueRows.length} 条重复行`);
     }
     const allRows = uniqueRows.map((row, index) => ({
       file_id: fileMeta.id,
@@ -552,26 +557,28 @@ export async function insertOrderFile(
       row_data: row,
     }));
 
+    console.log(`[insertOrderFile] 开始上传 ${allRows.length} 行数据，分 ${Math.ceil(allRows.length / batchSize)} 批`);
+
     // 分批上传，失败批次记录后重试一次
-    const failedBatches: Array<{ start: number; batch: typeof allRows }> = [];
+    const failedBatches: Array<{ start: number; batch: typeof allRows; error: unknown }> = [];
     for (let i = 0; i < allRows.length; i += batchSize) {
       const batch = allRows.slice(i, i + batchSize);
       const { error: rowError } = await supabase.from('order_rows').insert(batch);
       if (rowError) {
-        console.error(`insertOrderRows batch [${i}-${i + batch.length}] error:`, rowError);
-        failedBatches.push({ start: i, batch });
+        console.error(`[insertOrderFile] 批次 [${i}-${i + batch.length}] 失败:`, rowError);
+        failedBatches.push({ start: i, batch, error: rowError });
       }
     }
 
     // 重试失败批次
     if (failedBatches.length > 0) {
-      console.warn(`insertOrderFile: ${failedBatches.length} 个批次失败，1秒后重试...`);
+      console.warn(`[insertOrderFile] ${failedBatches.length} 个批次失败，1秒后重试...`);
       await new Promise(r => setTimeout(r, 1000));
       const stillFailed: number[] = [];
       for (const { start, batch } of failedBatches) {
         const { error: retryError } = await supabase.from('order_rows').insert(batch);
         if (retryError) {
-          console.error(`insertOrderRows retry batch [${start}-${start + batch.length}] error:`, retryError);
+          console.error(`[insertOrderFile] 重试批次 [${start}-${start + batch.length}] 仍失败:`, retryError);
           stillFailed.push(start);
         }
       }
@@ -579,16 +586,16 @@ export async function insertOrderFile(
         // 超过 10% 批次失败 → 回滚文件元数据，返回失败
         const failRatio = stillFailed.length / Math.ceil(allRows.length / batchSize);
         if (failRatio > 0.1) {
-          console.error(`insertOrderFile: ${stillFailed.length}/${Math.ceil(allRows.length / batchSize)} 批次上传失败 (${(failRatio * 100).toFixed(0)}%)，回滚文件元数据`);
+          console.error(`[insertOrderFile] ${stillFailed.length}/${Math.ceil(allRows.length / batchSize)} 批次上传失败 (${(failRatio * 100).toFixed(0)}%)，回滚文件元数据`);
           await supabase.from('raw_order_files').delete().eq('id', fileMeta.id);
           await supabase.from('order_rows').delete().eq('file_id', fileMeta.id);
           return null;
         }
-        console.warn(`insertOrderFile: ${stillFailed.length} 个批次最终失败，但大部分数据已上传成功`);
+        console.warn(`[insertOrderFile] ${stillFailed.length} 个批次最终失败，但大部分数据已上传成功`);
       }
     }
 
-    console.log(`insertOrderFile: ${fileMeta.file_name} 上传完成，${uniqueRows.length} 行数据`);
+    console.log(`[insertOrderFile] ${fileMeta.file_name} 上传完成，${uniqueRows.length} 行数据`);
     return fileMeta.id;
   }, null, 'insertOrderFile');
 }
